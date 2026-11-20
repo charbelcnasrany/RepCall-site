@@ -626,6 +626,9 @@
       body.appendChild(sectionTitle('Users', 'everyone on the app · newest first'));
       body.appendChild(usersPanel());
 
+      body.appendChild(sectionTitle('Which build people are on', 'version reported by the app · and who has run the terms gate', badgeFor('builds')));
+      body.appendChild(safe(buildsPanel, 'Which build people are on'));
+
       body.appendChild(sectionTitle('Capacity & limits', 'backend usage vs the Free-plan ceilings'));
       body.appendChild(capacityPanel());
     }));
@@ -1467,6 +1470,13 @@
     // reading only `connects` is how this panel spent a week saying the link was
     // dead when it was the write after the link that was failing. See below.
     var atcl=n(at.claimed);
+    // The server's own record of a match (referral_clicks.matched_at), added 20 Nov.
+    // `claimed` is the client event for the same moment; before that date it is the ONLY
+    // record, because the matched row was deleted.
+    var atm=n(at.matched);
+    // True while no click has ever been stamped — i.e. the click count is still only
+    // the clicks that never converted.
+    var trunc=at.clicks_truncated===true;
     var leak=leakIndex(steps), tone, head, say;
 
     if(atc<=0 && atcl>0){
@@ -1506,7 +1516,8 @@
       head=fmt(steps[4].v)+' of '+fmt(steps[0].v)+' invites reached a first check-in';
       say='Nothing drops between the steps: '+fmt(steps[4].v)+' of '+fmt(steps[0].v)+' invites reached a first check-in.';
     }
-    return {tone:tone, head:head, html:say, d:{steps:steps, ats:ats, atk:atk, atc:atc, atcl:atcl, fr:fr}};
+    return {tone:tone, head:head, html:say,
+            d:{steps:steps, ats:ats, atk:atk, atc:atc, atcl:atcl, atm:atm, trunc:trunc, fr:fr}};
   }
   function inviteLoopSection(){
     var el=h('<div class="anim"></div>');
@@ -1534,11 +1545,18 @@
         funnelHtml('The last 30 days', d.steps,
           'Each step counts people. “Connected to the inviter” means the new account ended up friends with whoever sent the invite.')+
         funnelHtml('The link, all time', [
-          {l:'Invites sent', v:d.ats},{l:'Link clicked', v:d.atk},
-          {l:'Matched an inviter', v:d.atcl},{l:'Connected', v:d.atc}
-        ], '“Matched an inviter” is the app reporting that it found who invited the new account. '+
-           '“Connected” is the friendship that was supposed to follow. Those two disagreeing is a '+
-           'broken write, not a broken link — it was fixed on 20 Nov 2026.'+
+          {l:'Invites sent', v:d.ats},
+          {l:'Link clicked', v:d.atk},
+          {l:'Matched an inviter', v:Math.max(d.atcl, d.atm)},
+          {l:'Connected', v:d.atc}
+        ], '&ldquo;Matched an inviter&rdquo; is the link finding who invited the new account. '+
+           '&ldquo;Connected&rdquo; is the friendship that was supposed to follow. Those two disagreeing is a '+
+           'broken write, not a broken link — fixed on 20 Nov 2026.'+
+           (d.trunc
+             ? ' <b>Clicks is a lower bound.</b> Until 20 Nov a matched click was DELETED rather than stamped, '+
+               'so this counted only the clicks that never worked. Nothing can bring the deleted ones back; '+
+               'every click from here on survives being matched.'
+             : '')+
            (d.fr>0? (' For contrast, '+fmt(d.fr)+' friend links exist on the app, made by username or contacts.') : ''))+
       '</div>'+legacy;
     return el;
@@ -1840,6 +1858,7 @@
     var types=dropKilled(nt.by_type_7d,'type').slice().sort(function(a,b){return n(b.n)-n(a.n);});
     var sent=0; types.forEach(function(x){sent+=n(x.n);});
     var tokens=n(nt.push_tokens), tr=rate(tokens, users);
+    var taps=nt.taps||{measurable:false};
     var tone, head, say;
     if(sent<=0){
       tone='warn';
@@ -1848,14 +1867,28 @@
     } else {
       tone=(tr.ok && tr.pct>=70)? 'ok' : 'warn';
       head=fmt(sent)+' sent in 7 days · '+(tr.ok? tr.text+' of users reachable' : fmt(tokens)+' devices reachable')+
-           ' · taps not measured';
+           (taps.measurable? ' · '+fmt(n(taps.opens_7d))+' tapped' : ' · taps not measured yet');
       say='<b>'+fmt(sent)+' notifications went out in the last 7 days</b>'+
           (types.length? ', led by '+esc(noteLabel(types[0].type))+' ('+fmt(types[0].n)+')' : '')+'. '+
           (tr.ok? tr.text+' of users can receive a push ('+esc(tr.base)+').' : esc(tr.base)+' can receive a push.');
     }
-    say+=' <b>Whether any of them get tapped is still not measured</b> — the snapshot sends volume, not opens, so the '+
-         'routing that shipped in 1.3.0 is still unproven.';
-    return {tone:tone, head:head, html:say, d:{nt:nt, users:users, types:types, sent:sent, tokens:tokens}};
+    // A tap is counted by the client from the build that carries the event onward. Until
+    // one tap has EVER been seen we say "not measured yet" rather than draw 0%, because
+    // a tap-through of zero and a tap-through nobody recorded look identical and mean
+    // opposite things.
+    if(taps.measurable){
+      var pr=rate(n(taps.opens_7d), n(taps.sent_7d));
+      say+=' <b>'+(pr.ok? pr.text : esc(pr.text))+' of pushes were tapped</b> ('+esc(pr.base)+')'+
+           (n(taps.cold_7d)>0? ', '+fmt(n(taps.cold_7d))+' of them opening the app from cold' : '')+'.';
+      if(pr.ok && pr.pct<10) tone='bad';
+    } else {
+      say+=' <b>Whether any of them get tapped is not measured yet.</b> The client now records every tap, '+
+           'so this fills in once a build carrying that change is on people&rsquo;s phones — there is nothing '+
+           'to backfill, so the count starts the day it ships.';
+    }
+    if(nt.median_minutes_to_read!=null)
+      say+=' An inbox row sits '+fmt(nt.median_minutes_to_read)+' minutes before it is read, at the median.';
+    return {tone:tone, head:head, html:say, d:{nt:nt, users:users, types:types, sent:sent, tokens:tokens, taps:taps}};
   }
   function notificationsSection(){
     var el=h('<div class="anim"></div>');
@@ -1870,12 +1903,31 @@
         }))+'</div>'
       : '<div class="panel stack"><div class="ptitle">What we sent · last 7 days</div>'+
         '<div class="subnote">The by-type breakdown (<code>notifications.by_type_7d</code>) is not in this snapshot yet.</div></div>';
+    // Sends here come from the PUSH log, which shares its `kind` vocabulary with the tap
+    // event. The inbox table above uses its own `type` names — two different things, so
+    // they get two different panels rather than one misleading join.
+    var kinds=dropKilled(d.taps.by_kind_7d,'kind')||[];
+    var kpanel='';
+    if(d.taps.measurable && kinds.length){
+      kpanel='<div class="panel rowlist stack"><div class="ptitle">Pushes tapped · last 7 days</div>'+
+        rowBars(kinds.map(function(x){
+          var kr=rate(x.opened, x.sent);
+          return {l:noteLabel(x.kind), v:n(x.opened), sub:esc(kr.base)+(kr.ok? ' · '+kr.text : '')};
+        }))+'</div>';
+    } else if(kinds.length){
+      kpanel='<div class="panel rowlist stack"><div class="ptitle">Pushes sent · last 7 days</div>'+
+        rowBars(kinds.map(function(x){return {l:noteLabel(x.kind), v:n(x.sent), sub:'no taps recorded yet'};}))+
+        '<div class="subnote">Tap counts appear here once a build that records them is on people&rsquo;s phones.</div></div>';
+    }
     el.innerHTML=verdictHtml(v.tone,v.html)+
       '<div class="grid">'+
         kpiCard('Sent · last 7 days', fmt(d.sent), d.types.length? '<span class="base">across '+plural(d.types.length,'type','types')+'</span>' : 'no breakdown reported')+
         shareCard('Devices reachable', d.tokens, d.users, 'registered push tokens')+
+        (d.taps.measurable
+          ? rateCard('Pushes tapped', n(d.taps.opens_7d), n(d.taps.sent_7d), 'last 7 days')
+          : kpiCard('Pushes tapped', '<span class="thin">not measured yet</span>', 'starts when the next build ships'))+
         softPctCard('Inbox left unread', d.nt.inbox_unread_pct, 'the snapshot sends the rate without a count')+
-      '</div>'+tpanel;
+      '</div>'+tpanel+kpanel;
     return el;
   }
 
@@ -1897,6 +1949,14 @@
       say='<b>'+fmt(users-ta)+' of '+fmt(users)+' accounts have not accepted the current terms.</b> Play expects every account '+
           'on a user-generated-content app to have accepted them and to carry a date of birth; '+fmt(dob)+' have one on file.';
       if(ta<=5) say+=' A number this low usually means the gate only runs for new signups and older accounts were never asked.';
+      // The build evidence turns a frightening all-time number into an actionable one.
+      var bl=RAW.builds||{};
+      if(bl.recent_openers_without_gate!=null && n(bl.openers_30d)>0){
+        var wo=n(bl.recent_openers_without_gate), op=n(bl.openers_30d);
+        say+=' <b>'+fmt(wo)+' of '+fmt(op)+' people who opened the app in the last 30 days are running a build '+
+             'without the terms gate</b>, so they have never been asked. That is a propagation problem, not a '+
+             'refusal — forcing the update is what collects those acceptances.';
+      }
     }
     return {tone:tone, head:head, html:say, d:{users:users, ta:ta, dob:dob, adult:adult}};
   }
@@ -2117,6 +2177,53 @@
   var CEIL={storage:1073741824, db:524288000, egress:5368709120};
 
   function capacityPanel(){ return h('<div id="capBox" class="anim"></div>'); }
+
+  // ——— WHICH BUILD PEOPLE ARE ON ————————————————————————————————————
+  // The question the force-update gate turns on. Until 20 Nov nothing recorded it, so
+  // every answer was an inference. Two different things are shown and they are NOT the
+  // same claim:
+  //   reported  — the build the app itself says it is running. Exact, and empty until a
+  //               build carrying the stamp is on a phone.
+  //   gate      — has this person run a build containing the terms gate? A CAPABILITY,
+  //               not a version: the gate landed 14 Nov and two builds shipped after it,
+  //               so it cannot be turned into "N people are on 1.3.0" and is not labelled
+  //               as if it could.
+  function buildsPanel(){
+    var el=h('<div class="anim"></div>');
+    if(!present('builds')){ el.innerHTML=pendingHtml('builds'); return el; }
+    var b=RAW.builds, op=n(b.openers_30d), rep=n(b.reporting_users_30d);
+    var rows=(b.by_version_30d||[]).slice().sort(function(x,y){return n(y.users)-n(x.users);});
+
+    var vpanel;
+    if(rep>0 && rows.length){
+      vpanel='<div class="panel rowlist stack"><div class="ptitle">Version reported · last 30 days</div>'+
+        rowBars(rows.map(function(r){
+          var rr=rate(r.users, rep);
+          return {l:r.version, v:n(r.users), sub:rr.ok? rr.text+' of those reporting' : null};
+        }))+
+        (rep<op? '<div class="subnote">'+fmt(op-rep)+' of '+fmt(op)+' recent openers report no version — they are on a '+
+                 'build from before the stamp existed. A split drawn from the rest would describe the people who '+
+                 'already updated and call them everyone.</div>' : '')+
+      '</div>';
+    } else {
+      vpanel='<div class="pending stack"><div class="pl">No build reports yet</div>'+
+        '<div class="pb">The app now stamps its version on every event, but nothing written before that change '+
+        'carries one and nothing can be backfilled. This fills in as people move onto a build that has it.</div>'+
+        '<div class="pn">Until then, the gate column on the left is the only sound evidence of who has what.</div></div>';
+    }
+
+    var gate=n(b.has_terms_gate), without=n(b.recent_openers_without_gate);
+    el.innerHTML=
+      '<div class="grid">'+
+        kpiCard('Opened the app · 30 days', fmt(op), 'distinct people')+
+        (rep>0? rateCard('Reporting a version', rep, op, 'on a build that stamps it')
+              : kpiCard('Reporting a version', '<span class="thin">0</span>', 'no build with the stamp has shipped yet'))+
+        kpiCard('Have run the terms-gate build', fmt(gate), 'accepted terms version '+esc(String(b.terms_version||'—')))+
+        kpiCard('Recent openers who have not', fmt(without),
+          without>0? 'never asked, because their build cannot ask' : 'everyone recent has been asked')+
+      '</div>'+vpanel;
+    return el;
+  }
 
   function meterRow(label, used, ceil, note){
     var pct=ceil? Math.min(100, used/ceil*100) : 0;
