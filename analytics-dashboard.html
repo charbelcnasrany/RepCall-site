@@ -605,6 +605,16 @@
       body.appendChild(dayTable(cur));
     }));
 
+    // The roster gets its own fold, ABOVE reference, and opens by itself. It is the
+    // one panel on this page that answers "who are these people" by name, and it is
+    // the thing most often come looking for — it does not belong behind a heading
+    // that promises nothing needs a decision.
+    var totUsers=n((RAW.totals||{}).users);
+    wrap.appendChild(group('g-users', 'Who is on the app', 'every account · newest first · email and join date',
+      totUsers? (fmt(totUsers)+' accounts') : null, function(body){
+      body.appendChild(usersPanel());
+    }));
+
     wrap.appendChild(group('g-reference', 'Reference & operations', 'background numbers · nothing here needs a decision today',
       null, function(body){
       var cur=selectWindow(RAW.daily, state);
@@ -622,9 +632,6 @@
       body.appendChild(sectionTitle('Platform', 'unique users by device · all-time · 7-day-active in the sub'));
       body.appendChild(platformSplit());
       body.appendChild(platformTrend(cur));
-
-      body.appendChild(sectionTitle('Users', 'everyone on the app · newest first'));
-      body.appendChild(usersPanel());
 
       body.appendChild(sectionTitle('Which build people are on', 'version reported by the app · and who has run the terms gate', badgeFor('builds')));
       body.appendChild(safe(buildsPanel, 'Which build people are on'));
@@ -816,12 +823,27 @@
   // ——— DISCLOSURE ————————————————————————————————————————————————
   // One <details> per tier. Closed by default: the answer above is the visit.
   // Open state persists, so someone who lives in one tier keeps it open.
+  //
+  // EXCEPT the roster. Folding it away was a mistake: before this screen existed the
+  // user list was simply there to scroll to, and burying it under "Reference &
+  // operations · nothing here needs a decision today" made it look DELETED rather
+  // than collapsed. On an app this size the list of actual humans is not background
+  // reading, so g-users starts open.
+  var DEFAULT_OPEN={'g-users':1};
+
+  // `0` is stored, never deleted, so "I closed this on purpose" is distinguishable
+  // from "never touched" — otherwise a default-open group springs back every reload
+  // and cannot be dismissed.
   function openSet(){
     try{ var v=JSON.parse(localStorage.getItem(LSK+':open')); return (v && typeof v==='object')? v : {}; }
     catch(e){ return {}; }
   }
+  function isOpenById(id){
+    var o=openSet();
+    return Object.prototype.hasOwnProperty.call(o, id) ? !!o[id] : !!DEFAULT_OPEN[id];
+  }
   function setOpen(id, on){
-    try{ var o=openSet(); if(on) o[id]=1; else delete o[id]; localStorage.setItem(LSK+':open', JSON.stringify(o)); }
+    try{ var o=openSet(); o[id]=on?1:0; localStorage.setItem(LSK+':open', JSON.stringify(o)); }
     catch(e){}
   }
   var CHEV='<svg class="gchev" viewBox="0 0 16 16" fill="none" aria-hidden="true">'+
@@ -830,7 +852,7 @@
   // build() runs ONLY when the group is first opened — the chart, the user roster
   // and the quota panel are not worth rendering for a visit that never looks at them.
   function group(id, title, note, count, build){
-    var isOpen=!!openSet()[id];
+    var isOpen=isOpenById(id);
     var el=h('<details class="grp" id="'+esc(id)+'"'+(isOpen?' open':'')+'>'+
       '<summary>'+CHEV+'<span class="gt">'+esc(title)+'</span>'+
         (note? '<span class="gn">'+esc(note)+'</span>':'')+
@@ -1866,9 +1888,14 @@
       say='<b>Nothing went out in the last 7 days.</b> '+(tokens>0? fmt(tokens)+' devices could have received it.' : 'No device is registered for push at all.');
     } else {
       tone=(tr.ok && tr.pct>=70)? 'ok' : 'warn';
-      head=fmt(sent)+' sent in 7 days · '+(tr.ok? tr.text+' of users reachable' : fmt(tokens)+' devices reachable')+
-           (taps.measurable? ' · '+fmt(n(taps.opens_7d))+' tapped' : ' · taps not measured yet');
-      say='<b>'+fmt(sent)+' notifications went out in the last 7 days</b>'+
+      // TWO DIFFERENT BASES, and they must never be printed as one. `sent` counts rows
+      // in the in-app inbox; `taps.sent_7d` counts pushes delivered to a device. They
+      // are not the same population — "89 sent · 16 tapped" reads as 18% when the real
+      // tap-through is 16 of 267. Each number is printed next to the base it belongs to.
+      head=fmt(sent)+' inbox rows in 7 days · '+(tr.ok? tr.text+' of users reachable' : fmt(tokens)+' devices reachable')+
+           (taps.measurable? ' · '+fmt(n(taps.sent_7d))+' pushes, '+fmt(n(taps.opens_7d))+' tapped'
+                           : ' · taps not measured yet');
+      say='<b>'+fmt(sent)+' inbox notifications were created in the last 7 days</b>'+
           (types.length? ', led by '+esc(noteLabel(types[0].type))+' ('+fmt(types[0].n)+')' : '')+'. '+
           (tr.ok? tr.text+' of users can receive a push ('+esc(tr.base)+').' : esc(tr.base)+' can receive a push.');
     }
